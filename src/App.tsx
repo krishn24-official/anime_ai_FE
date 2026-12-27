@@ -39,6 +39,7 @@ const AdminLayout = () => {
 const SharePosterModal = React.lazy(() => import('./components/SharePosterModal'));
 import InstallPrompt from './components/InstallPrompt';
 import PwaUpdater from './components/PwaUpdater';
+import SessionRetryBanner from './components/SessionRetryBanner';
 import AuthPage from './features/auth/AuthPage';
 import { addNewArticle } from './store/slices/newsSlice';
 import { X } from 'lucide-react';
@@ -387,6 +388,8 @@ const App: React.FC = () => {
           initialData={shareData}
         />
       </React.Suspense>
+
+      <SessionRetryBanner />
 
       {/* PWA Components */}
       <PwaUpdater />

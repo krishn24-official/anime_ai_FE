@@ -155,4 +155,67 @@ describe('apiClient session handling', () => {
 
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
+
+  describe.each<[string, () => Response]>([
+    ['a network error', () => { throw new TypeError('Failed to fetch'); }],
+    ['a 500', () => json(500, { detail: 'boom' })],
+    ['a 502 from the sleeping host', () => new Response('<html>Bad gateway</html>', { status: 502 })],
+    ['a 429', () => json(429, { detail: 'Too many requests' })],
+    ['a broken success response', () => json(200, {})],
+  ])('when /auth/refresh answers with %s', (_name, refreshResponse) => {
+    it('keeps the session, reports a retryable error, and works on the next try', async () => {
+      const storage = makeStorage({
+        anime_ai_token: OLD,
+        anime_ai_refresh_token: 'refresh-1',
+        anime_ai_user: JSON.stringify(ADMIN),
+      });
+      let serverIsBack = false;
+      const fetchFn = mockFetch((url, init) => {
+        if (url.endsWith('/auth/refresh'))
+          return serverIsBack
+            ? json(200, { user: ADMIN, access_token: NEW, refresh_token: 'refresh-2' })
+            : refreshResponse();
+        return authOf(init) === `Bearer ${NEW}` ? json(200, ['item']) : json(401, {});
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const client = await loadClient(storage);
+      const events: string[] = [];
+      client.onAuthEvent((e) => events.push(e.type));
+
+      await expect(client.get('/watchlist')).rejects.toMatchObject({ retryable: true });
+
+      expect(events).toEqual(['unavailable']);
+      expect(storage.getItem('anime_ai_token')).toBe(OLD);
+      expect(storage.getItem('anime_ai_refresh_token')).toBe('refresh-1');
+      expect(storage.getItem('anime_ai_user')).not.toBeNull();
+      expect(calls(fetchFn, '/watchlist')).toHaveLength(1);
+
+      serverIsBack = true;
+      await expect(client.get('/watchlist')).resolves.toEqual(['item']);
+      expect(events).toEqual(['unavailable', 'refreshed']);
+    });
+  });
+
+  it('keeps the session when a renewed token is still refused by one route', async () => {
+    const storage = makeStorage({
+      anime_ai_token: OLD,
+      anime_ai_refresh_token: 'refresh-1',
+      anime_ai_user: JSON.stringify(ADMIN),
+    });
+    mockFetch((url) =>
+      url.endsWith('/auth/refresh')
+        ? json(200, { user: ADMIN, access_token: NEW, refresh_token: 'refresh-2' })
+        : json(401, { detail: 'nope' })
+    );
+    const client = await loadClient(storage);
+
+    await expect(client.get('/odd-route')).rejects.toMatchObject({ status: 401, message: 'nope' });
+    expect(storage.getItem('anime_ai_token')).toBe(NEW);
+  });
+
+  it('shows readable text for FastAPI validation errors', async () => {
+    mockFetch(() => json(422, { detail: [{ loc: ['query', 'limit'], msg: 'Input should be less' }] }));
+    const client = await loadClient(makeStorage());
+    await expect(client.get('/movies')).rejects.toThrow('Input should be less');
+  });
 });

@@ -14,7 +14,32 @@ export interface AuthSessionUser {
 
 export type AuthEvent =
   | { type: 'refreshed'; user: AuthSessionUser; accessToken: string; refreshToken: string }
-  | { type: 'expired' };
+  | { type: 'expired' }
+  /** The session could not be renewed right now, but may still be valid. */
+  | { type: 'unavailable' };
+
+/** `unavailable`: network error or server trouble, so the session may still be good. */
+type RefreshResult = 'refreshed' | 'expired' | 'unavailable';
+
+/** A failed API request. `status` is 0 when the server could not be reached. */
+export class ApiError extends Error {
+  readonly status: number;
+  /** True when trying the same thing again later may work. */
+  readonly retryable: boolean;
+
+  constructor(message: string, status: number, retryable = false) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.retryable = retryable;
+  }
+}
+
+export const SESSION_UNAVAILABLE_MESSAGE =
+  "Couldn't reach the server to renew your session. You're still signed in, please try again.";
+
+// The free host can take up to a minute to wake up.
+const REFRESH_TIMEOUT_MS = 75_000;
 
 // Auth endpoints that must never trigger the refresh logic
 // (they either issue credentials themselves or would loop).
@@ -44,7 +69,7 @@ class ApiClient {
   private refreshToken: string | null = localStorage.getItem('anime_ai_refresh_token');
   // Refresh tokens are single-use (rotated by the backend), so concurrent 401s
   // must share one in-flight refresh instead of each spending the same token.
-  private refreshPromise: Promise<boolean> | null = null;
+  private refreshPromise: Promise<RefreshResult> | null = null;
   private authListeners = new Set<(event: AuthEvent) => void>();
 
   onAuthEvent(listener: (event: AuthEvent) => void): () => void {
@@ -124,31 +149,30 @@ class ApiClient {
     if (response.status === 401 && sentToken && !isCredentialEndpoint) {
       // 1. Another request may already have refreshed the token while this one was in flight.
       // 2. Otherwise exchange the refresh token for a new pair.
-      const recovered =
-        (this.token !== null && this.token !== sentToken) || (await this.refreshSession());
+      const result: RefreshResult =
+        this.token !== null && this.token !== sentToken ? 'refreshed' : await this.refreshSession();
 
-      if (!recovered) {
-        // The session is over: tell the app (clears currentUser).
-        this.expireSession();
-      } else if (this.belongsToSameUser(sentToken)) {
+      if (result === 'unavailable') {
+        throw new ApiError(SESSION_UNAVAILABLE_MESSAGE, 0, true);
+      }
+      if (result === 'refreshed' && this.belongsToSameUser(sentToken)) {
         response = await send(this.token);
       }
-      // Otherwise someone else signed in meanwhile. Their account must not carry out this
-      // request, so it fails with the original 401.
+      // Otherwise the session ended, or someone else signed in meanwhile. Their account must
+      // not carry out this request, so it fails with the original 401.
     }
 
     if (!response.ok) {
-      if (response.status === 401) {
-        this.clearTokens();
-      }
       let errorMessage = 'An error occurred';
       try {
         const errorData = await response.json();
-        errorMessage = errorData.detail || errorData.message || errorMessage;
+        // FastAPI reports invalid fields as a list of { msg }.
+        const detail = Array.isArray(errorData.detail) ? errorData.detail[0]?.msg : errorData.detail;
+        errorMessage = detail || errorData.message || errorMessage;
       } catch {
         errorMessage = response.statusText || errorMessage;
       }
-      throw new Error(errorMessage);
+      throw new ApiError(errorMessage, response.status, response.status >= 500);
     }
 
     // Handle 204 No Content or similar empty responses
@@ -201,44 +225,57 @@ class ApiClient {
 
   /**
    * Exchange the stored refresh token for a new access/refresh token pair.
-   * Resolves true if the session was renewed. Concurrent callers share one request.
+   * Concurrent callers share one request.
+   *
+   * Only a 401 from /auth/refresh means the session is over. After anything else (offline,
+   * server asleep, 5xx, 429) the tokens are kept, so the user can simply try again.
    */
-  refreshSession(): Promise<boolean> {
-    if (!this.refreshToken) return Promise.resolve(false);
+  refreshSession(): Promise<RefreshResult> {
     if (!this.refreshPromise) {
-      const tokenToSpend = this.refreshToken;
-      this.refreshPromise = (async () => {
-        try {
-          const res = await fetch(`${BASE_URL}/auth/refresh`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ refresh_token: tokenToSpend }),
-          });
-          if (!res.ok) return false;
-          const data = await res.json();
-          if (!data?.access_token || !data?.refresh_token) return false;
-
-          this.setToken(data.access_token);
-          this.setRefreshToken(data.refresh_token);
-          if (data.user) {
-            localStorage.setItem('anime_ai_user', JSON.stringify(data.user));
-            this.emitAuthEvent({
-              type: 'refreshed',
-              user: data.user,
-              accessToken: data.access_token,
-              refreshToken: data.refresh_token,
-            });
-          }
-          return true;
-        } catch (err) {
-          console.error('Token refresh failed:', err);
-          return false;
-        } finally {
+      this.refreshPromise = this.requestNewTokens()
+        .then((result) => {
+          if (result === 'expired') this.expireSession();
+          if (result === 'unavailable') this.emitAuthEvent({ type: 'unavailable' });
+          return result;
+        })
+        .finally(() => {
           this.refreshPromise = null;
-        }
-      })();
+        });
     }
     return this.refreshPromise;
+  }
+
+  private async requestNewTokens(): Promise<RefreshResult> {
+    const tokenToSpend = this.refreshToken;
+    if (!tokenToSpend) return 'expired'; // nothing to renew it with
+    try {
+      const res = await fetch(`${BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: tokenToSpend }),
+        signal: AbortSignal.timeout?.(REFRESH_TIMEOUT_MS),
+      });
+      if (res.status === 401) return 'expired';
+      if (!res.ok) return 'unavailable';
+      const data = await res.json();
+      if (!data?.access_token || !data?.refresh_token) return 'unavailable';
+
+      this.setToken(data.access_token);
+      this.setRefreshToken(data.refresh_token);
+      if (data.user) {
+        localStorage.setItem('anime_ai_user', JSON.stringify(data.user));
+        this.emitAuthEvent({
+          type: 'refreshed',
+          user: data.user,
+          accessToken: data.access_token,
+          refreshToken: data.refresh_token,
+        });
+      }
+      return 'refreshed';
+    } catch (err) {
+      console.error('Token refresh failed:', err);
+      return 'unavailable';
+    }
   }
 
   /** Clear the logged-in user's credentials and notify the app, once. */

@@ -5,7 +5,7 @@ import contentReducer from './slices/contentSlice';
 import gamesReducer from './slices/gameSlice';
 import chatReducer from './slices/chatSlice';
 import characterReducer from './slices/characterSlice';
-import authReducer, { sessionExpired, sessionRefreshed } from './slices/authSlice';
+import authReducer, { sessionExpired, sessionRefreshed, sessionUnavailable } from './slices/authSlice';
 import { apiClient } from '../services/apiClient';
 import tierListReducer from './slices/tierListSlice';
 import trendingReducer from './slices/trendingSlice';
@@ -45,6 +45,8 @@ apiClient.onAuthEvent((event) => {
     );
   } else if (event.type === 'expired') {
     store.dispatch(sessionExpired());
+  } else if (event.type === 'unavailable') {
+    store.dispatch(sessionUnavailable());
   }
 });
 

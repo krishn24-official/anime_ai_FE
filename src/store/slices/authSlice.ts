@@ -15,6 +15,8 @@ interface AuthState {
   refreshToken: string | null;
   loading: boolean;
   error: string | null;
+  /** The session could not be renewed right now (server unreachable); it may still be valid. */
+  sessionUnavailable: boolean;
   forgotPasswordEmail: string | null; // Keep track of email during OTP reset flow
   forgotPasswordOtp: string | null;   // Keep track of OTP during reset flow
 }
@@ -34,6 +36,7 @@ const initialState: AuthState = {
   refreshToken: localStorage.getItem('anime_ai_refresh_token'),
   loading: false,
   error: null,
+  sessionUnavailable: false,
   forgotPasswordEmail: null,
   forgotPasswordOtp: null,
 };
@@ -164,12 +167,18 @@ const authSlice = createSlice({
       state.currentUser = action.payload.user;
       state.accessToken = action.payload.accessToken;
       state.refreshToken = action.payload.refreshToken;
+      state.sessionUnavailable = false;
+    },
+    // apiClient could not reach the server to renew the session: stay signed in, offer a retry
+    sessionUnavailable: (state) => {
+      state.sessionUnavailable = true;
     },
     // apiClient could not renew the session: the user must log in again
     sessionExpired: (state) => {
       state.currentUser = null;
       state.accessToken = null;
       state.refreshToken = null;
+      state.sessionUnavailable = false;
       state.error = 'Your session has expired. Please log in again.';
     },
   },
@@ -198,6 +207,7 @@ const authSlice = createSlice({
         state.currentUser = action.payload.user;
         state.accessToken = action.payload.access_token;
         state.refreshToken = action.payload.refresh_token;
+        state.sessionUnavailable = false;
         
         apiClient.setToken(action.payload.access_token);
         apiClient.setRefreshToken(action.payload.refresh_token);
@@ -213,6 +223,7 @@ const authSlice = createSlice({
         state.currentUser = null;
         state.accessToken = null;
         state.refreshToken = null;
+        state.sessionUnavailable = false;
         state.error = null;
       })
 
@@ -267,6 +278,7 @@ const authSlice = createSlice({
       .addCase(fetchCurrentUserThunk.fulfilled, (state, action) => {
         state.loading = false;
         state.currentUser = action.payload;
+        state.sessionUnavailable = false;
         localStorage.setItem('anime_ai_user', JSON.stringify(action.payload));
       })
       .addCase(fetchCurrentUserThunk.rejected, (state, action) => {
@@ -285,5 +297,6 @@ export const {
   setForgotPasswordEmail,
   sessionRefreshed,
   sessionExpired,
+  sessionUnavailable,
 } = authSlice.actions;
 export default authSlice.reducer;
