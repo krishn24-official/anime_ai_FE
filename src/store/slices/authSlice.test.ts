@@ -47,3 +47,32 @@ describe('logging out', () => {
     expect(deleteCache).toHaveBeenCalledWith('api-cache');
   });
 });
+
+describe('failed logins', () => {
+  const login = async (fetchMock: () => Promise<Response>) => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+    vi.stubGlobal('fetch', fetchMock);
+    const store = configureStore({ reducer: { auth: slice.default } });
+    await store.dispatch(slice.loginUserThunk({ identifier: 'a', password: 'b' }));
+    return store.getState().auth.error;
+  };
+  const answer = (status: number, detail: string) => async () =>
+    new Response(JSON.stringify({ detail }), { status });
+
+  it('says the email/username or password is incorrect', async () => {
+    expect(await login(answer(401, 'Invalid email/username or password'))).toBe(
+      'Incorrect email/username or password'
+    );
+  });
+
+  it('keeps other errors, which are not about the password', async () => {
+    const limited = 'Too many requests. Please try again in 5 minutes.';
+    expect(await login(answer(429, limited))).toBe(limited);
+    expect(await login(answer(500, 'Invalid server state'))).toBe('Invalid server state');
+    expect(
+      await login(async () => {
+        throw new TypeError('Failed to fetch');
+      })
+    ).toBe('Failed to fetch');
+  });
+});

@@ -1,5 +1,5 @@
 import { createSlice, createAsyncThunk, type PayloadAction } from '@reduxjs/toolkit';
-import { apiClient } from '../../services/apiClient';
+import { apiClient, ApiError } from '../../services/apiClient';
 
 interface UserInfo {
   id: string;
@@ -78,13 +78,11 @@ export const loginUserThunk = createAsyncThunk(
       const response = await apiClient.post<AuthResponse>('/auth/login', payload);
       return response;
     } catch (err: any) {
-      // Map general login error to specific requirement "user not found" if appropriate, 
-      // or display the exact server message.
-      const errorMsg = err.message || 'Invalid credentials';
-      if (errorMsg.toLowerCase().includes('invalid') || errorMsg.toLowerCase().includes('not found')) {
-        return rejectWithValue('User not found');
+      if (err instanceof ApiError && err.status === 401) {
+        return rejectWithValue('Incorrect email/username or password');
       }
-      return rejectWithValue(errorMsg);
+      // e.g. too many attempts, or the server is unreachable
+      return rejectWithValue(err.message || 'Login failed');
     }
   }
 );
