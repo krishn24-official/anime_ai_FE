@@ -1,10 +1,5 @@
 const BASE_URL = import.meta.env.VITE_API_URL || '';
 
-// Circuit-breaker for guest auth: after a failure, back off 60 s before retrying.
-// Prevents a flood of /auth/login requests when Render is sleeping or returning 502.
-let _guestAuthFailedAt: number | null = null;
-const GUEST_AUTH_BACKOFF_MS = 60_000;
-
 interface RequestOptions extends RequestInit {
   params?: Record<string, string | number>;
 }
@@ -21,7 +16,7 @@ export type AuthEvent =
   | { type: 'refreshed'; user: AuthSessionUser; accessToken: string; refreshToken: string }
   | { type: 'expired' };
 
-// Auth endpoints that must never trigger the refresh / guest-fallback logic
+// Auth endpoints that must never trigger the refresh logic
 // (they either issue credentials themselves or would loop).
 const CREDENTIAL_ENDPOINTS = [
   '/auth/login',
@@ -33,6 +28,16 @@ const CREDENTIAL_ENDPOINTS = [
   '/auth/verify-otp',
   '/auth/reset-password',
 ];
+
+/** The user id inside an access token, or null if it can't be read. */
+const tokenUserId = (token: string | null): string | null => {
+  try {
+    const payload = token!.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(payload)).sub ?? null;
+  } catch {
+    return null;
+  }
+};
 
 class ApiClient {
   private token: string | null = localStorage.getItem('anime_ai_token');
@@ -116,30 +121,20 @@ class ApiClient {
     let response = await send(sentToken);
 
     const isCredentialEndpoint = CREDENTIAL_ENDPOINTS.some((p) => endpoint.startsWith(p));
-    if (response.status === 401 && !isCredentialEndpoint) {
+    if (response.status === 401 && sentToken && !isCredentialEndpoint) {
       // 1. Another request may already have refreshed the token while this one was in flight.
-      // 2. Otherwise exchange the refresh token for a new pair and retry as the same user.
+      // 2. Otherwise exchange the refresh token for a new pair.
       const recovered =
         (this.token !== null && this.token !== sentToken) || (await this.refreshSession());
 
-      if (recovered) {
-        response = await send(this.token);
-      } else {
-        // The real user's session is over: tell the app (clears currentUser) instead of
-        // silently continuing as someone else.
+      if (!recovered) {
+        // The session is over: tell the app (clears currentUser).
         this.expireSession();
-
-        // /auth/me must never answer with the guest profile, or the guest would be
-        // stored as the current user.
-        if (!endpoint.startsWith('/auth/me')) {
-          try {
-            const guestToken = await this.ensureGuestSession();
-            response = await send(guestToken);
-          } catch (authError) {
-            console.error('Failed to re-authenticate on 401:', authError);
-          }
-        }
+      } else if (this.belongsToSameUser(sentToken)) {
+        response = await send(this.token);
       }
+      // Otherwise someone else signed in meanwhile. Their account must not carry out this
+      // request, so it fails with the original 401.
     }
 
     if (!response.ok) {
@@ -199,6 +194,11 @@ class ApiClient {
     return this.request<T>(endpoint, { ...options, method: 'DELETE' });
   }
 
+  private belongsToSameUser(sentToken: string): boolean {
+    const userId = tokenUserId(sentToken);
+    return userId !== null && userId === tokenUserId(this.token);
+  }
+
   /**
    * Exchange the stored refresh token for a new access/refresh token pair.
    * Resolves true if the session was renewed. Concurrent callers share one request.
@@ -241,64 +241,13 @@ class ApiClient {
     return this.refreshPromise;
   }
 
-  /**
-   * Clear the logged-in user's credentials and notify the app, but only if a real
-   * user was signed in (an expiring guest token is just re-issued silently).
-   */
+  /** Clear the logged-in user's credentials and notify the app, once. */
   private expireSession() {
     const hadUser = localStorage.getItem('anime_ai_user') !== null;
     this.clearTokens();
     if (hadUser) {
       localStorage.removeItem('anime_ai_user');
       this.emitAuthEvent({ type: 'expired' });
-    }
-  }
-
-  /**
-   * Automatically sign in as a guest to get a valid JWT token.
-   */
-  async ensureGuestSession(): Promise<string> {
-    if (this.token) return this.token;
-
-    // Circuit breaker: don't retry within 60 s of a recent failure.
-    if (_guestAuthFailedAt && Date.now() - _guestAuthFailedAt < GUEST_AUTH_BACKOFF_MS) {
-      throw new Error('Guest auth temporarily suspended (backend unavailable). Retry later.');
-    }
-
-    const guestEmail = 'guest@anime.ai';
-    const guestPassword = 'Password123';
-
-    try {
-      // Try logging in first
-      const loginRes = await this.post<{ access_token: string }>('/auth/login', {
-        identifier: guestEmail,
-        password: guestPassword,
-      });
-      _guestAuthFailedAt = null; // reset on success
-      this.setToken(loginRes.access_token);
-      return loginRes.access_token;
-    } catch {
-      // If login fails, register the guest user
-      try {
-        await this.post('/auth/register', {
-          email: guestEmail,
-          password: guestPassword,
-          username: 'Guest_User',
-        });
-
-        // Login after successful registration
-        const loginRes = await this.post<{ access_token: string }>('/auth/login', {
-          identifier: guestEmail,
-          password: guestPassword,
-        });
-        _guestAuthFailedAt = null; // reset on success
-        this.setToken(loginRes.access_token);
-        return loginRes.access_token;
-      } catch (regError) {
-        _guestAuthFailedAt = Date.now(); // arm the circuit breaker
-        console.error('Failed to establish guest session:', regError);
-        throw regError;
-      }
     }
   }
 }
