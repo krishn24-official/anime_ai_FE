@@ -13,8 +13,10 @@ export interface AuthSessionUser {
 }
 
 export type AuthEvent =
-  | { type: 'refreshed'; user: AuthSessionUser; accessToken: string; refreshToken: string }
+  | { type: 'refreshed' | 'synced'; user: AuthSessionUser; accessToken: string; refreshToken: string }
   | { type: 'expired' }
+  /** Another tab signed out. */
+  | { type: 'signedOut' }
   /** The session could not be renewed right now, but may still be valid. */
   | { type: 'unavailable' };
 
@@ -64,13 +66,61 @@ const tokenUserId = (token: string | null): string | null => {
   }
 };
 
+const TOKEN_KEY = 'anime_ai_token';
+const REFRESH_TOKEN_KEY = 'anime_ai_refresh_token';
+const USER_KEY = 'anime_ai_user';
+
+/**
+ * Run `task` in one tab at a time. Refresh tokens are single-use, so two tabs spending the
+ * same one would sign the user out. Browsers without Web Locks just run it.
+ */
+const withRefreshLock = <T>(task: () => Promise<T>): Promise<T> =>
+  typeof navigator !== 'undefined' && navigator.locks
+    ? navigator.locks.request('anime_ai_refresh', task)
+    : task();
+
 class ApiClient {
-  private token: string | null = localStorage.getItem('anime_ai_token');
-  private refreshToken: string | null = localStorage.getItem('anime_ai_refresh_token');
+  // Always read from localStorage, never kept in memory: another tab may have renewed the
+  // tokens, signed out, or signed in as someone else since this tab last looked.
+  private get token(): string | null {
+    return localStorage.getItem(TOKEN_KEY);
+  }
+  private get refreshToken(): string | null {
+    return localStorage.getItem(REFRESH_TOKEN_KEY);
+  }
   // Refresh tokens are single-use (rotated by the backend), so concurrent 401s
   // must share one in-flight refresh instead of each spending the same token.
   private refreshPromise: Promise<RefreshResult> | null = null;
   private authListeners = new Set<(event: AuthEvent) => void>();
+
+  constructor() {
+    // Fires only for changes made by other tabs.
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', (event) => this.handleStorageChange(event.key));
+    }
+  }
+
+  /** Another tab signed in, signed out or renewed the session: tell this tab's app. */
+  private handleStorageChange(key: string | null) {
+    // A null key means the whole storage was cleared.
+    if (key !== null && ![TOKEN_KEY, REFRESH_TOKEN_KEY, USER_KEY].includes(key)) return;
+
+    const { token, refreshToken } = this;
+    const storedUser = localStorage.getItem(USER_KEY);
+    if (!token || !storedUser) {
+      this.emitAuthEvent({ type: 'signedOut' });
+      return;
+    }
+    try {
+      const user: AuthSessionUser = JSON.parse(storedUser);
+      // The keys are written one after another. Skip half-written states; the event for
+      // the last key follows.
+      if (!refreshToken || user.id !== tokenUserId(token)) return;
+      this.emitAuthEvent({ type: 'synced', user, accessToken: token, refreshToken });
+    } catch {
+      // unreadable user: ignore
+    }
+  }
 
   onAuthEvent(listener: (event: AuthEvent) => void): () => void {
     this.authListeners.add(listener);
@@ -82,8 +132,7 @@ class ApiClient {
   }
 
   setToken(token: string) {
-    this.token = token;
-    localStorage.setItem('anime_ai_token', token);
+    localStorage.setItem(TOKEN_KEY, token);
   }
 
   getToken(): string | null {
@@ -91,8 +140,7 @@ class ApiClient {
   }
 
   setRefreshToken(token: string) {
-    this.refreshToken = token;
-    localStorage.setItem('anime_ai_refresh_token', token);
+    localStorage.setItem(REFRESH_TOKEN_KEY, token);
   }
 
   getRefreshToken(): string | null {
@@ -100,10 +148,8 @@ class ApiClient {
   }
 
   clearTokens() {
-    this.token = null;
-    this.refreshToken = null;
-    localStorage.removeItem('anime_ai_token');
-    localStorage.removeItem('anime_ai_refresh_token');
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
   }
 
   async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
@@ -147,10 +193,7 @@ class ApiClient {
 
     const isCredentialEndpoint = CREDENTIAL_ENDPOINTS.some((p) => endpoint.startsWith(p));
     if (response.status === 401 && sentToken && !isCredentialEndpoint) {
-      // 1. Another request may already have refreshed the token while this one was in flight.
-      // 2. Otherwise exchange the refresh token for a new pair.
-      const result: RefreshResult =
-        this.token !== null && this.token !== sentToken ? 'refreshed' : await this.refreshSession();
+      const result = await this.refreshSession(sentToken);
 
       if (result === 'unavailable') {
         throw new ApiError(SESSION_UNAVAILABLE_MESSAGE, 0, true);
@@ -225,14 +268,16 @@ class ApiClient {
 
   /**
    * Exchange the stored refresh token for a new access/refresh token pair.
-   * Concurrent callers share one request.
+   * Concurrent callers share one request, and tabs take turns. If the tokens were already
+   * replaced since `failedToken` was used (by another request or tab), those are kept.
    *
    * Only a 401 from /auth/refresh means the session is over. After anything else (offline,
    * server asleep, 5xx, 429) the tokens are kept, so the user can simply try again.
    */
-  refreshSession(): Promise<RefreshResult> {
+  refreshSession(failedToken: string | null = this.token): Promise<RefreshResult> {
+    if (this.hasNewerToken(failedToken)) return Promise.resolve('refreshed');
     if (!this.refreshPromise) {
-      this.refreshPromise = this.requestNewTokens()
+      this.refreshPromise = withRefreshLock(() => this.requestNewTokens(failedToken))
         .then((result) => {
           if (result === 'expired') this.expireSession();
           if (result === 'unavailable') this.emitAuthEvent({ type: 'unavailable' });
@@ -245,7 +290,14 @@ class ApiClient {
     return this.refreshPromise;
   }
 
-  private async requestNewTokens(): Promise<RefreshResult> {
+  private hasNewerToken(failedToken: string | null): boolean {
+    return this.token !== null && this.token !== failedToken;
+  }
+
+  private async requestNewTokens(failedToken: string | null): Promise<RefreshResult> {
+    // Another tab may have renewed the session while this one waited for the lock.
+    if (this.hasNewerToken(failedToken)) return 'refreshed';
+
     const tokenToSpend = this.refreshToken;
     if (!tokenToSpend) return 'expired'; // nothing to renew it with
     try {
@@ -255,15 +307,25 @@ class ApiClient {
         body: JSON.stringify({ refresh_token: tokenToSpend }),
         signal: AbortSignal.timeout?.(REFRESH_TIMEOUT_MS),
       });
-      if (res.status === 401) return 'expired';
+      if (res.status === 401) {
+        // Only this token is dead. Someone may have signed in again in the meantime.
+        return this.refreshToken === tokenToSpend ? 'expired' : this.currentState();
+      }
       if (!res.ok) return 'unavailable';
       const data = await res.json();
       if (!data?.access_token || !data?.refresh_token) return 'unavailable';
 
+      if (this.refreshToken !== tokenToSpend) {
+        // The user signed out (or in again) while waiting. Don't bring the old session
+        // back, and don't leave its new token usable.
+        this.post('/auth/logout', { refresh_token: data.refresh_token }).catch(() => {});
+        return this.currentState();
+      }
+
       this.setToken(data.access_token);
       this.setRefreshToken(data.refresh_token);
       if (data.user) {
-        localStorage.setItem('anime_ai_user', JSON.stringify(data.user));
+        localStorage.setItem(USER_KEY, JSON.stringify(data.user));
         this.emitAuthEvent({
           type: 'refreshed',
           user: data.user,
@@ -278,12 +340,17 @@ class ApiClient {
     }
   }
 
+  /** For when the stored session changed during a refresh. */
+  private currentState(): RefreshResult {
+    return this.token ? 'refreshed' : 'expired';
+  }
+
   /** Clear the logged-in user's credentials and notify the app, once. */
   private expireSession() {
-    const hadUser = localStorage.getItem('anime_ai_user') !== null;
+    const hadUser = localStorage.getItem(USER_KEY) !== null;
     this.clearTokens();
     if (hadUser) {
-      localStorage.removeItem('anime_ai_user');
+      localStorage.removeItem(USER_KEY);
       this.emitAuthEvent({ type: 'expired' });
     }
   }

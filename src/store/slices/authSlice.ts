@@ -91,10 +91,10 @@ export const loginUserThunk = createAsyncThunk(
 
 export const logoutUserThunk = createAsyncThunk(
   'auth/logout',
-  async (_, { getState }) => {
+  async () => {
     try {
-      const state = getState() as { auth: AuthState };
-      const refreshToken = state.auth.refreshToken || localStorage.getItem('anime_ai_refresh_token');
+      // The stored token, not the one in Redux: another tab may have replaced it.
+      const refreshToken = apiClient.getRefreshToken();
       if (refreshToken) {
         await apiClient.post('/auth/logout', { refresh_token: refreshToken });
       }
@@ -168,6 +168,14 @@ const authSlice = createSlice({
       state.accessToken = action.payload.accessToken;
       state.refreshToken = action.payload.refreshToken;
       state.sessionUnavailable = false;
+    },
+    // Another tab signed out: nothing expired, so no message
+    signedOutElsewhere: (state) => {
+      state.currentUser = null;
+      state.accessToken = null;
+      state.refreshToken = null;
+      state.sessionUnavailable = false;
+      state.error = null;
     },
     // apiClient could not reach the server to renew the session: stay signed in, offer a retry
     sessionUnavailable: (state) => {
@@ -298,5 +306,6 @@ export const {
   sessionRefreshed,
   sessionExpired,
   sessionUnavailable,
+  signedOutElsewhere,
 } = authSlice.actions;
 export default authSlice.reducer;
