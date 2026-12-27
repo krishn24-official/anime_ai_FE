@@ -3,6 +3,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { useLocation, Link } from 'react-router-dom';
 import type { RootState } from '../../store';
 import { sendMessage, clearHistory } from '../../store/slices/chatSlice';
+import { IMAGE_TYPES, MAX_MESSAGE_CHARS, imageProblem } from './chatLimits';
 import { Bot, Send, Trash2, Sparkles, User, Camera, Image, X } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
@@ -27,6 +28,7 @@ const Chatbot: React.FC = () => {
   
   const [inputText, setInputText] = useState('');
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
+  const [imageError, setImageError] = useState<string | null>(null);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
@@ -62,6 +64,12 @@ const Chatbot: React.FC = () => {
       videoRef.current.srcObject = streamRef.current;
     }
   }, [isCameraOpen, cameraError]);
+
+  const attachImage = (dataUrl: string) => {
+    const problem = imageProblem(dataUrl);
+    setImageError(problem);
+    if (!problem) setSelectedImage(dataUrl);
+  };
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,7 +107,7 @@ const Chatbot: React.FC = () => {
     if (file) {
       const reader = new FileReader();
       reader.onloadend = () => {
-        setSelectedImage(reader.result as string);
+        attachImage(reader.result as string);
       };
       reader.readAsDataURL(file);
     }
@@ -120,7 +128,7 @@ const Chatbot: React.FC = () => {
           source: CameraSource.Photos
         });
         if (image.dataUrl) {
-          setSelectedImage(image.dataUrl);
+          attachImage(image.dataUrl);
         }
       } catch (err: any) {
         console.error("Native Gallery Error:", err);
@@ -141,7 +149,7 @@ const Chatbot: React.FC = () => {
           source: CameraSource.Camera
         });
         if (image.dataUrl) {
-          setSelectedImage(image.dataUrl);
+          attachImage(image.dataUrl);
         }
       } catch (err: any) {
         console.error("Native Camera Error:", err);
@@ -185,7 +193,7 @@ const Chatbot: React.FC = () => {
       if (ctx) {
         ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
         const dataUrl = canvas.toDataURL('image/jpeg');
-        setSelectedImage(dataUrl);
+        attachImage(dataUrl);
       }
       closeCamera();
     }
@@ -369,13 +377,15 @@ const Chatbot: React.FC = () => {
             </div>
           )}
 
+          {imageError && <p role="alert" className="text-xs text-red-400">{imageError}</p>}
+
           <div className="relative flex items-center gap-2">
             {/* Hidden File Input */}
             <input
               type="file"
               ref={fileInputRef}
               onChange={handleFileChange}
-              accept="image/*"
+              accept={IMAGE_TYPES.join(',')}
               className="hidden"
             />
 
@@ -406,6 +416,7 @@ const Chatbot: React.FC = () => {
               <input
                 type="text"
                 value={inputText}
+                maxLength={MAX_MESSAGE_CHARS}
                 onChange={(e) => setInputText(e.target.value)}
                 disabled={status === 'typing'}
                 placeholder={selectedImage ? "Add an optional caption for character recognition..." : "Type your message to the companion..."}

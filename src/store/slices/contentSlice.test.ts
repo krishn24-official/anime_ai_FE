@@ -3,10 +3,6 @@ import { configureStore } from '@reduxjs/toolkit';
 
 // ─── Mock service modules ──────────────────────────────────────────────────────
 // vi.mock factories are hoisted — all data must be inline (no top-level variable refs).
-vi.mock('../../services/apiClient', () => ({
-  apiClient: { ensureGuestSession: vi.fn().mockResolvedValue(undefined) },
-}));
-
 vi.mock('../../services/contentService', () => ({
   contentService: {
     fetchAnime: vi.fn().mockResolvedValue([{ id: '1', title: 'Test Anime', category: 'Anime' }]),

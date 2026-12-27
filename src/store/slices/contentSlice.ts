@@ -2,7 +2,6 @@ import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import type { ContentItem, Comment } from '../../types';
 import { contentService } from '../../services/contentService';
 import type { FrontendCategory } from '../../services/contentService';
-import { apiClient } from '../../services/apiClient';
 
 interface ContentState {
   items: ContentItem[];
@@ -40,8 +39,6 @@ export const fetchContentData = createAsyncThunk(
   'content/fetchContentData',
   async (args: { force?: boolean; page?: number } | undefined, { rejectWithValue, getState }) => {
     try {
-      await apiClient.ensureGuestSession();
-      
       const pageToFetch = args?.page || 1;
       const limit = 50;
       const state = getState() as { content: ContentState };
