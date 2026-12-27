@@ -218,4 +218,26 @@ describe('apiClient session handling', () => {
     const client = await loadClient(makeStorage());
     await expect(client.get('/movies')).rejects.toThrow('Input should be less');
   });
+
+  it('clears cached API responses when the session expires, but not when it is only unreachable', async () => {
+    const deleteCache = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('caches', { delete: deleteCache });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let refreshStatus = 503;
+    mockFetch((url) => json(url.endsWith('/auth/refresh') ? refreshStatus : 401, {}));
+    const client = await loadClient(
+      makeStorage({
+        anime_ai_token: OLD,
+        anime_ai_refresh_token: 'refresh-1',
+        anime_ai_user: JSON.stringify(ADMIN),
+      })
+    );
+
+    await expect(client.get('/watchlist')).rejects.toThrow();
+    expect(deleteCache).not.toHaveBeenCalled();
+
+    refreshStatus = 401;
+    await expect(client.get('/watchlist')).rejects.toThrow();
+    expect(deleteCache).toHaveBeenCalledWith('api-cache');
+  });
 });

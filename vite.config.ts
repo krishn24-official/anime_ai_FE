@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
+import { API_CACHE_NAME, PUBLIC_API_URL } from './src/pwa/publicApi'
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -96,16 +97,11 @@ export default defineConfig({
             }
           },
           {
-            urlPattern: ({ url, request }) => {
-              const isGet = request.method === 'GET';
-              const isApi = url.origin === 'https://anime-ai-mk4x.onrender.com' || url.pathname.startsWith('/api');
-              const isAuth = url.pathname.includes('/auth/');
-              const isWs = url.pathname.includes('/ws');
-              return isGet && isApi && !isAuth && !isWs;
-            },
+            // GET only (the Workbox default); an allowlist of routes without per-user data
+            urlPattern: PUBLIC_API_URL,
             handler: 'NetworkFirst',
             options: {
-              cacheName: 'api-cache',
+              cacheName: API_CACHE_NAME,
               expiration: {
                 maxEntries: 50,
                 maxAgeSeconds: 60 * 60 * 24 // 24 hours

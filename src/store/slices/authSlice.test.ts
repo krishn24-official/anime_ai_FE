@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { configureStore } from '@reduxjs/toolkit';
 
 let slice: typeof import('./authSlice');
 
@@ -30,5 +31,19 @@ describe('session state', () => {
     state = reducer(state, sessionExpired());
     expect(state).toMatchObject({ currentUser: null, sessionUnavailable: false });
     expect(state.error).toContain('expired');
+  });
+});
+
+describe('logging out', () => {
+  it.each([[200], [500]])('clears cached API responses (server answers %i)', async (status) => {
+    const deleteCache = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('caches', { delete: deleteCache });
+    vi.stubGlobal('localStorage', { getItem: () => 'refresh-1', setItem: () => {}, removeItem: () => {} });
+    vi.stubGlobal('fetch', async () => new Response('{}', { status }));
+    const store = configureStore({ reducer: { auth: slice.default } });
+
+    await store.dispatch(slice.logoutUserThunk());
+
+    expect(deleteCache).toHaveBeenCalledWith('api-cache');
   });
 });

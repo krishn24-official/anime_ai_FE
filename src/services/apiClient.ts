@@ -1,3 +1,5 @@
+import { clearApiCache } from '../pwa/apiCache';
+
 const BASE_URL = import.meta.env.VITE_API_URL || '';
 
 interface RequestOptions extends RequestInit {
@@ -147,9 +149,11 @@ class ApiClient {
     return this.refreshToken;
   }
 
+  /** Forget the session, on logout and on expiry. */
   clearTokens() {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(REFRESH_TOKEN_KEY);
+    void clearApiCache();
   }
 
   async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
