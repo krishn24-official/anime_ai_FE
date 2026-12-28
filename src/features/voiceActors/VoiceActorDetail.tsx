@@ -104,10 +104,10 @@ const VoiceActorDetail: React.FC = () => {
             {actor.description && (
               <div className="space-y-3">
                 <h2 className="text-xl font-bold">Biography</h2>
-                <div 
-                  className="text-gray-300 leading-relaxed max-w-3xl whitespace-pre-wrap text-sm md:text-base prose prose-invert"
-                  dangerouslySetInnerHTML={{ __html: actor.description }}
-                />
+                {/* Community-written text from AniList: never render it as HTML. */}
+                <p className="text-gray-300 leading-relaxed max-w-3xl whitespace-pre-wrap text-sm md:text-base">
+                  {actor.description}
+                </p>
               </div>
             )}
           </div>
