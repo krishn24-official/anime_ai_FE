@@ -18,22 +18,24 @@ const Content = React.lazy(() => import('./features/content/Content'));
 const Games = React.lazy(() => import('./features/games/Games'));
 const Chatbot = React.lazy(() => import('./features/chatbot/Chatbot'));
 
-// Admin Imports
-import AdminTrending from './features/trending/AdminTrending';
-import { AdminAnime } from './features/adminAnime/AdminAnime';
-import { AdminMovies } from './features/adminMovies/AdminMovies';
-import { AdminTvSeries } from './features/adminTvSeries/AdminTvSeries';
-import { AdminEpisodesChapters } from './features/adminEpisodes/AdminEpisodesChapters';
-import AdminRelationships from './features/adminRelationships/AdminRelationships';
-import { AdminCharacters } from './features/adminCharacters/AdminCharacters';
-import { AdminActors } from './features/adminActors/AdminActors';
-
+// Admin pages
+const AdminTrending = React.lazy(() => import('./features/trending/AdminTrending'));
+const AdminAnime = React.lazy(() => import('./features/adminAnime/AdminAnime').then((m) => ({ default: m.AdminAnime })));
+const AdminMovies = React.lazy(() => import('./features/adminMovies/AdminMovies').then((m) => ({ default: m.AdminMovies })));
+const AdminTvSeries = React.lazy(() => import('./features/adminTvSeries/AdminTvSeries').then((m) => ({ default: m.AdminTvSeries })));
+const AdminEpisodesChapters = React.lazy(() => import('./features/adminEpisodes/AdminEpisodesChapters').then((m) => ({ default: m.AdminEpisodesChapters })));
+const AdminRelationships = React.lazy(() => import('./features/adminRelationships/AdminRelationships'));
+const AdminCharacters = React.lazy(() => import('./features/adminCharacters/AdminCharacters').then((m) => ({ default: m.AdminCharacters })));
+const AdminActors = React.lazy(() => import('./features/adminActors/AdminActors').then((m) => ({ default: m.AdminActors })));
 const AdminLore = React.lazy(() => import('./features/adminLore/AdminLore'));
 const ActorDetail = React.lazy(() => import('./features/actors/ActorDetail'));
 const VoiceActorDetail = React.lazy(() => import('./features/voiceActors/VoiceActorDetail'));
 import ScrollToTop from './components/ScrollToTop';
 
+// Only hides the pages: the API checks for an admin on every request.
 const AdminLayout = () => {
+  const isAdmin = useSelector((state: RootState) => state.auth.currentUser?.is_admin);
+  if (!isAdmin) return <Navigate to="/" replace />;
   return <div className="w-full"><Outlet /></div>;
 };
 const SharePosterModal = React.lazy(() => import('./components/SharePosterModal'));
